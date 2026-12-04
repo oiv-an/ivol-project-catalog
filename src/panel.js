@@ -198,6 +198,9 @@ class CatalogPanel {
         current: windowStatus === "current",
         opened: windowStatus === "open",
         agent: windowStatus ? this.model.agentStatus?.(node.folder) || "" : "",
+        agentSource: windowStatus
+          ? this.model.agentSource?.(node.folder) || ""
+          : "",
         date: node.modified
           ? new Date(node.modified).toLocaleString("ru-RU", {
               day: "2-digit",

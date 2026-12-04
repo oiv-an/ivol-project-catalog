@@ -208,8 +208,9 @@ function row(node, depth, recent) {
     const windowLabel = node.current
       ? "Проект в этом окне"
       : "Нажмите, чтобы перейти в открытое окно проекта";
+    const agentName = node.agentSource || "ИИ-агент";
     badge.title = label
-      ? `${windowLabel}. IVOL Code Agent 5: ${label}.`
+      ? `${windowLabel}. ${agentName}: ${label}.`
       : windowLabel;
     badge.setAttribute("role", "img");
     badge.setAttribute("aria-label", badge.title);

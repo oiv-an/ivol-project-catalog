@@ -60,6 +60,10 @@ class WindowStore {
               ].includes(data.agent.status)
                 ? {
                     status: data.agent.status,
+                    source:
+                      typeof data.agent.source === "string"
+                        ? data.agent.source.slice(0, 60)
+                        : "",
                     folder:
                       typeof data.agent.folder === "string" &&
                       path.isAbsolute(data.agent.folder)

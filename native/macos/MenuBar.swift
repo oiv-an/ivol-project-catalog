@@ -3,7 +3,7 @@ import Foundation
 import Darwin
 import ApplicationServices
 
-struct Agent: Decodable { let status: String; let folder: String? }
+struct Agent: Decodable { let status: String; let folder: String?; let source: String? }
 struct Project: Decodable { let folder: String; let name: String }
 struct CatalogGroup: Decodable { let folder: String; let name: String; let children: [CatalogGroup] }
 struct Creation: Decodable { let `protocol`: Int; let groups: [CatalogGroup] }
@@ -31,6 +31,7 @@ struct Item {
     let name: String
     let target: String
     let status: String
+    let source: String
     let focused: Bool
     var minimized: Bool? = nil
 }
@@ -249,7 +250,7 @@ final class MenuController: NSObject, NSApplicationDelegate {
                 // Сохраняем проекты при временно устаревших heartbeat окон,
                 // но не показываем старый статус агента как актуальный.
                 items = items.map { Item(folder: $0.folder, name: $0.name, target: $0.target,
-                                        status: "unknown", focused: false) }
+                                        status: "unknown", source: $0.source, focused: false) }
                 render()
                 writeHeartbeat()
                 return
@@ -267,7 +268,7 @@ final class MenuController: NSObject, NSApplicationDelegate {
             labelLength = min(12, max(2, configuration.labelLength))
         }
         let now = Date().timeIntervalSince1970 * 1000
-        let rank = ["running": 8, "waiting": 7, "unknown": 6, "stopped": 5, "completed": 4, "idle": 3, "none": 2, "inactive": 1, "": 0]
+        let rank = ["running": 8, "waiting": 7, "stopped": 6, "completed": 5, "idle": 4, "unknown": 3, "none": 2, "inactive": 1, "": 0]
         let minimized = minimizedStates(windows)
         var grouped: [String: Item] = [:]
         // Все окна нового протокола, не только инициатор запуска помощника.
@@ -275,20 +276,24 @@ final class MenuController: NSObject, NSApplicationDelegate {
             guard let desktop = window.desktop, desktop.protocol == 1 else { continue }
             for project in desktop.projects where project.folder.hasPrefix("/") {
                 var status = window.agent?.status ?? ""
+                var source = window.agent?.source ?? ""
                 if let agentFolder = window.agent?.folder, !agentFolder.isEmpty, agentFolder != project.folder {
                     status = "none"
+                    source = ""
                 }
                 if !status.isEmpty && (now - desktop.agentTime > 10000 || now - desktop.agentTime < 0) {
                     status = "unknown"
                 }
                 if rank[status] == nil { status = "unknown" }
                 let item = Item(folder: project.folder, name: project.name, target: window.target,
-                                status: status, focused: desktop.focused, minimized: minimized[window.id])
+                                status: status, source: source, focused: desktop.focused, minimized: minimized[window.id])
                 if let previous = grouped[project.folder] {
                     let chosen = desktop.focused ? item : previous
-                    let agentStatus = (rank[status] ?? 0) > (rank[previous.status] ?? 0) ? status : previous.status
+                    let better = (rank[status] ?? 0) > (rank[previous.status] ?? 0)
+                    let agentStatus = better ? status : previous.status
+                    let agentSource = better ? source : ((rank[status] ?? 0) == (rank[previous.status] ?? 0) && previous.source.isEmpty ? source : previous.source)
                     grouped[project.folder] = Item(folder: chosen.folder, name: chosen.name, target: chosen.target,
-                                                   status: agentStatus, focused: previous.focused || desktop.focused,
+                                                   status: agentStatus, source: agentSource, focused: previous.focused || desktop.focused,
                                                    minimized: previous.minimized == false || item.minimized == false ? false
                                                        : (previous.minimized == true && item.minimized == true ? true : nil))
                 } else { grouped[project.folder] = item }
@@ -360,6 +365,11 @@ final class MenuController: NSObject, NSApplicationDelegate {
         }
     }
 
+    func stateText(_ item: Item) -> String {
+        let base = state(item.status).2
+        return item.source.isEmpty ? base : "\(item.source): \(base)"
+    }
+
     func menuForProjects() -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false
@@ -380,7 +390,7 @@ final class MenuController: NSObject, NSApplicationDelegate {
         for project in items {
             let info = state(project.status)
             let marker = project.minimized == true ? " ↘↖" : ""
-            let item = NSMenuItem(title: "\(info.0)\(marker) \(project.name) — \(info.2)\(windowDescription(project))", action: #selector(menuClicked(_:)), keyEquivalent: "")
+            let item = NSMenuItem(title: "\(info.0)\(marker) \(project.name) — \(stateText(project))\(windowDescription(project))", action: #selector(menuClicked(_:)), keyEquivalent: "")
             item.target = self
             item.representedObject = project.folder
             item.toolTip = project.folder
@@ -527,9 +537,9 @@ final class MenuController: NSObject, NSApplicationDelegate {
         }
         strip.length = ceil(title.size().width) + 12
         button.attributedTitle = title
-        button.toolTip = "＋ — Новый проект\n\n" + items.map { "\($0.name) — \(state($0.status).2)\(windowDescription($0))\n\($0.folder)" }.joined(separator: "\n\n")
+        button.toolTip = "＋ — Новый проект\n\n" + items.map { "\($0.name) — \(stateText($0))\(windowDescription($0))\n\($0.folder)" }.joined(separator: "\n\n")
             + "\n\nКлик по названию — перейти; правый клик — все проекты; ⌘ + перетаскивание — вся полоска"
-        button.setAccessibilityLabel("Новый проект; " + items.map { "\($0.name), \(state($0.status).2)\(windowDescription($0))" }.joined(separator: "; "))
+        button.setAccessibilityLabel("Новый проект; " + items.map { "\($0.name), \(stateText($0))\(windowDescription($0))" }.joined(separator: "; "))
         button.target = self
         button.action = #selector(projectClicked(_:))
         button.sendAction(on: [.leftMouseUp, .rightMouseUp])

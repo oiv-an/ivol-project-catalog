@@ -280,7 +280,14 @@ async function activate(context) {
     path.join(context.globalStorageUri.fsPath, "windows"),
   );
   context.subscriptions.push(windows);
-  const agent = new AgentStatus();
+  const canonicalPath = (file) => {
+    try {
+      return realpathSync.native(file);
+    } catch {
+      return file;
+    }
+  };
+  const agent = new AgentStatus(canonicalPath);
   const desktop = new DesktopBridge(context, windows.directory, (error) => {
     output.appendLine(error.message);
     void vscode.window.showWarningMessage(error.message);
@@ -290,15 +297,16 @@ async function activate(context) {
   provider.desktop = desktop;
   let selectedProject;
   let lastWorkspace;
-  const canonicalPath = (file) => {
-    try {
-      return realpathSync.native(file);
-    } catch {
-      return file;
-    }
-  };
+  const localWorkspacePaths = () =>
+    (vscode.workspace.workspaceFolders || [])
+      .filter(
+        (folder) => folder.uri.scheme === "file" && !vscode.env.remoteName,
+      )
+      .map((folder) => folder.uri.fsPath);
+  const pollAgent = () =>
+    agent.poll(desktop.enabled ? 2000 : 60000, localWorkspacePaths());
   const windowState = () => {
-    agent.poll(desktop.enabled ? 2000 : 60000);
+    void pollAgent();
     const agentState = agent.value ? { ...agent.value } : null;
     if (agentState?.folder) {
       const folder = canonicalPath(agentState.folder);
@@ -383,6 +391,7 @@ async function activate(context) {
   };
   provider.updateDesktop = async (patch) => {
     await desktop.update(patch);
+    await pollAgent();
     await windows.sync(windowState());
     await desktop.sync();
   };
@@ -410,14 +419,32 @@ async function activate(context) {
       [
         "running",
         "waiting",
-        "unknown",
         "stopped",
         "completed",
         "idle",
+        "unknown",
         "none",
         "inactive",
       ].find((status) => states.includes(status)) || ""
     );
+  };
+  provider.agentSource = (folder) => {
+    const status = provider.agentStatus(folder);
+    if (!status) return "";
+    const sources = [
+      ...new Set(
+        windows.entries
+          .filter((entry) => entry.folders.includes(folder))
+          .flatMap((entry) => {
+            const state = entry.agent;
+            if (!state) return [];
+            const effective =
+              state.folder && state.folder !== folder ? "none" : state.status;
+            return effective === status && state.source ? [state.source] : [];
+          }),
+      ),
+    ];
+    return sources.join(", ");
   };
   const currentProject = () => {
     const editor = vscode.window.activeTextEditor?.document.uri;
@@ -578,7 +605,10 @@ async function activate(context) {
       };
       const results = await Promise.allSettled([
         timed("Синхронизация активности", () => activity.sync()),
-        timed("Синхронизация окон", () => windows.sync(windowState())),
+        timed("Синхронизация окон", async () => {
+          await pollAgent();
+          return windows.sync(windowState());
+        }),
       ]);
       for (const result of results)
         if (result.status === "rejected") {
@@ -614,8 +644,9 @@ async function activate(context) {
     vscode.workspace.onDidChangeWorkspaceFolders((event) => {
       for (const folder of event.added) remember(folder.uri);
       selectedProject = undefined;
-      void windows
-        .sync(windowState())
+      void Promise.resolve(pollAgent())
+        .catch(() => {})
+        .then(() => windows.sync(windowState()))
         .then(() => redraw())
         .catch(report);
       redraw();
@@ -629,6 +660,7 @@ async function activate(context) {
       const indexChanged = await provider.syncIndex();
       const activityChanged = await activity.sync();
       await desktop.load();
+      await pollAgent();
       const windowsChanged = await windows.sync(windowState());
       await desktop.sync();
       await desktop.processCreation(windows.id);
