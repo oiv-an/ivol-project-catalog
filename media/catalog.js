@@ -314,13 +314,14 @@ function render() {
   const focusedFavorite =
     document.activeElement?.classList.contains("favorite-action");
   const scroll = window.scrollY;
+  const withActivityDate = (nodes) =>
+    nodes.map((node) => ({
+      ...node,
+      date: node.activityDate,
+      children: withActivityDate(node.children || []),
+    }));
   const tree = activityView
-    ? (state.allProjects || [])
-        .filter((node) => !query || matchesSearch(node))
-        .map((node) => ({
-          ...node,
-          date: node.activityDate,
-        }))
+    ? filterTree(withActivityDate(state.allProjects || []))
     : filterTree(state.tree);
   document.getElementById("treeTitle").textContent = activityView
     ? "Все проекты"
@@ -594,8 +595,10 @@ window.addEventListener("message", ({ data }) => {
         if (found) return found;
       }
     };
-    const id = visit(state?.tree || [], data.folder);
-    if (id) expanded.add(id);
+    for (const nodes of [state?.tree || [], state?.allProjects || []]) {
+      const id = visit(nodes, data.folder);
+      if (id) expanded.add(id);
+    }
     render();
     return;
   }
@@ -619,6 +622,9 @@ window.addEventListener("message", ({ data }) => {
     if (ancestors) {
       expanded.clear();
       for (const id of ancestors) expanded.add(id);
+      for (const id of findAncestors(state.allProjects || [], state.current) ||
+        [])
+        expanded.add(id);
       lastCurrent = state.current;
       expansionInitialized = true;
     }

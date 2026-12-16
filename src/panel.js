@@ -238,18 +238,21 @@ class CatalogPanel {
       allProjects: (this.model.roots.length
         ? this.model.allProjects || []
         : []
-      ).map((node) => ({
-        ...convert(node),
-        activityDate: node.activity
-          ? new Date(node.activity).toLocaleString("ru-RU", {
-              day: "2-digit",
-              month: "2-digit",
-              year: "numeric",
-              hour: "2-digit",
-              minute: "2-digit",
-            })
-          : "",
-      })),
+      ).map(function withActivity(node) {
+        return {
+          ...convert(node),
+          activityDate: node.activity
+            ? new Date(node.activity).toLocaleString("ru-RU", {
+                day: "2-digit",
+                month: "2-digit",
+                year: "numeric",
+                hour: "2-digit",
+                minute: "2-digit",
+              })
+            : "",
+          children: node.children.map(withActivity),
+        };
+      }),
       archive: this.model.roots.length ? this.model.archiveTree || [] : [],
       newWindow: this.context.globalState.get("catalog.newWindow", true),
       hasRoots: this.model.roots.length > 0,

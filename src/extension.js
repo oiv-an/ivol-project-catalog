@@ -501,20 +501,31 @@ async function activate(context) {
         recent: true,
         id: `open:${node.folder}`,
       }));
-    provider.allProjects = projectsIn(provider.nodes)
-      .map((node) => ({
-        ...node,
-        children: [],
-        root: false,
-        activity: Math.max(
-          node.modified || 0,
-          activity.times[node.folder] || 0,
-        ),
-        id: `activity:${node.folder}`,
-      }))
-      .sort(
-        (a, b) => b.activity - a.activity || a.folder.localeCompare(b.folder),
-      );
+    // Activity view: plain groups are flattened, but projects nested inside a
+    // project stay under that project (tree of projects is preserved).
+    const activityTree = (nodes) =>
+      nodes
+        .flatMap((node) => {
+          if (!node.project) return activityTree(node.children);
+          const children = activityTree(node.children);
+          return [
+            {
+              ...node,
+              children,
+              root: false,
+              activity: Math.max(
+                node.modified || 0,
+                activity.times[node.folder] || 0,
+                ...children.map((child) => child.activity),
+              ),
+              id: `activity:${node.folder}`,
+            },
+          ];
+        })
+        .sort(
+          (a, b) => b.activity - a.activity || a.folder.localeCompare(b.folder),
+        );
+    provider.allProjects = activityTree(provider.nodes);
     provider.topProjects = recentProjects(
       provider.nodes,
       times,
