@@ -501,13 +501,14 @@ async function activate(context) {
         recent: true,
         id: `open:${node.folder}`,
       }));
-    // Activity view: plain groups are flattened, but projects nested inside a
-    // project stay under that project (tree of projects is preserved).
-    const activityTree = (nodes) =>
+    // Activity view: top-level groups are flattened, but everything inside a
+    // project (nested projects and the folders holding them) keeps its tree.
+    const activityTree = (nodes, inside = false) =>
       nodes
         .flatMap((node) => {
-          if (!node.project) return activityTree(node.children);
-          const children = activityTree(node.children);
+          if (!node.project && !inside) return activityTree(node.children);
+          const children = activityTree(node.children, true);
+          if (!node.project && !children.length) return [];
           return [
             {
               ...node,
