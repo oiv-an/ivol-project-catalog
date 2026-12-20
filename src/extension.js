@@ -71,6 +71,26 @@ class ProjectTree {
       : [];
   }
 
+  get favoriteGroups() {
+    const saved = this.sharedIndex?.favoriteGroups;
+    const favorites = new Set(this.favorites);
+    return Array.isArray(saved)
+      ? saved
+          .filter(
+            (g) =>
+              g &&
+              typeof g.id === "string" &&
+              typeof g.name === "string" &&
+              Array.isArray(g.folders),
+          )
+          .map((g) => ({
+            id: g.id,
+            name: g.name,
+            folders: g.folders.filter((f) => favorites.has(f)),
+          }))
+      : [];
+  }
+
   get favoriteProjects() {
     if (!this.roots.length) return [];
     const projects = new Map();

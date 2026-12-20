@@ -1,4 +1,5 @@
 const path = require("node:path");
+const { randomUUID } = require("node:crypto");
 const { scanRoots, DEFAULT_EXCLUDES } = require("./scanner");
 const { IndexStore } = require("./index-store");
 const within = (base, folder) =>
@@ -12,6 +13,7 @@ function installIndex(provider, context, vscode) {
     created: provider.createdFolders,
     preferences: provider.preferences,
     favorites: provider.favorites,
+    favoriteGroups: provider.favoriteGroups,
     nodes: [],
   });
   const scanSettings = () => {
@@ -346,6 +348,8 @@ function installIndex(provider, context, vscode) {
     provider.changeIndex((data) => {
       data.nodes = remove(data.nodes, folder);
       data.favorites = data.favorites.filter((f) => !within(folder, f));
+      for (const g of groupsOf(data))
+        g.folders = g.folders.filter((f) => !within(folder, f));
       data.created = data.created.filter((f) => !within(folder, f));
     });
   provider.moveFolder = (from, destination) =>
@@ -369,6 +373,7 @@ function installIndex(provider, context, vscode) {
       );
       data.created = [...new Set([...data.created.map(remap), destination])];
       data.favorites = data.favorites.map(remap);
+      for (const g of groupsOf(data)) g.folders = g.folders.map(remap);
       insert(data, moved);
     });
   provider.reorderFavorite = (source, target, after) =>
@@ -382,6 +387,15 @@ function installIndex(provider, context, vscode) {
       const next = data.favorites.filter((folder) => folder !== source);
       next.splice(next.indexOf(target) + (after ? 1 : 0), 0, source);
       data.favorites = next;
+      // Dropping next to a project moves the source into that project's group.
+      ungroup(data, source);
+      const group = groupsOf(data).find((g) => g.folders.includes(target));
+      if (group)
+        group.folders.splice(
+          group.folders.indexOf(target) + (after ? 1 : 0),
+          0,
+          source,
+        );
     });
   provider.setFavorites = (favorites, before) =>
     provider.changeIndex((data) => {
@@ -394,6 +408,44 @@ function installIndex(provider, context, vscode) {
         ]),
       ];
       data.favorites = next;
+      for (const f of removed) ungroup(data, f);
+    });
+  provider.addFavoriteGroup = (name) =>
+    provider.changeIndex((data) => {
+      groupsOf(data).push({ id: randomUUID(), name, folders: [] });
+    });
+  provider.renameFavoriteGroup = (id, name) =>
+    provider.changeIndex((data) => {
+      const group = groupsOf(data).find((g) => g.id === id);
+      if (group) group.name = name;
+    });
+  provider.removeFavoriteGroup = (id) =>
+    provider.changeIndex((data) => {
+      data.favoriteGroups = groupsOf(data).filter((g) => g.id !== id);
+    });
+  // Empty id = ungrouped. Non-favorite projects are added to favorites.
+  provider.moveFavoriteToGroup = (folder, id) =>
+    provider.changeIndex((data) => {
+      const group = groupsOf(data).find((g) => g.id === id);
+      if (id && !group) return;
+      if (!data.favorites.includes(folder)) data.favorites.push(folder);
+      ungroup(data, folder);
+      if (group) group.folders.push(folder);
     });
 }
+const groupsOf = (data) => {
+  if (!Array.isArray(data.favoriteGroups)) data.favoriteGroups = [];
+  data.favoriteGroups = data.favoriteGroups.filter(
+    (g) =>
+      g &&
+      typeof g.id === "string" &&
+      typeof g.name === "string" &&
+      Array.isArray(g.folders),
+  );
+  return data.favoriteGroups;
+};
+const ungroup = (data, folder) => {
+  for (const g of groupsOf(data))
+    g.folders = g.folders.filter((f) => f !== folder);
+};
 module.exports = { installIndex };

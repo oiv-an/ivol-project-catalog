@@ -519,8 +519,93 @@ h2 {
 .row[draggable="true"] {
   cursor: grab;
 }
-.row.drop-target {
+.row.drop-target,
+#favoritesHeader.drop-target {
   background: var(--vscode-list-dropBackground, #264f78);
   outline: 2px solid var(--vscode-focusBorder, #459afa);
   outline-offset: -2px;
+}
+#favoritesCount {
+  margin-left: auto;
+}
+#favoritesMode .mode-manual,
+#favoritesMode.structure-view .mode-structure,
+#favoritesExpand .collapse-all,
+#favoritesExpand.all-open .expand-all,
+#favoritesHeader button[hidden] {
+  display: none;
+}
+#favoritesExpand.all-open .collapse-all {
+  display: block;
+}
+#favoritesExpand {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 22px;
+  padding: 3px;
+  margin-left: 4px;
+  flex-shrink: 0;
+  border-radius: 3px;
+}
+#favoritesExpand:hover {
+  background: var(--vscode-toolbar-hoverBackground, #333);
+}
+#favoritesExpand svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+#favoritesMode.structure-view .mode-manual {
+  display: block;
+}
+#favoritesMode:hover {
+  background: var(--vscode-toolbar-hoverBackground, #333);
+}
+#favoritesMode svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+#favoritesMode.structure-view {
+  background: var(--vscode-toolbar-activeBackground, #3a3d41);
+}
+#favoritesMode,
+#addFavoriteGroup {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 22px;
+  padding: 3px;
+  margin-left: 4px;
+  flex-shrink: 0;
+  border-radius: 3px;
+}
+#addFavoriteGroup:hover {
+  background: var(--vscode-toolbar-hoverBackground, #333);
+}
+#addFavoriteGroup svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.favorite-group-head .name {
+  font-weight: 600;
+}
+.favorite-group-head .group-icon {
+  margin-right: 4px;
 }

@@ -1,5 +1,7 @@
 const api = acquireVsCodeApi();
 let activityView = api.getState()?.activityView === true;
+// Favorites view: false = manual folders, true = grouped like the catalog tree.
+let favoritesStructure = api.getState()?.favoritesStructure === true;
 window.addEventListener("error", (event) =>
   api.postMessage({ type: "clientError", message: event.message }),
 );
@@ -69,7 +71,9 @@ function row(node, depth, recent) {
     line.ondragend = finishDrag;
     if (node.id.startsWith("favorite:")) {
       const accepts = () =>
-        dragged?.id.startsWith("favorite:") && dragged.folder !== node.folder;
+        !favoritesStructure &&
+        dragged?.id.startsWith("favorite:") &&
+        dragged.folder !== node.folder;
       const after = (event) =>
         event.clientY >
         line.getBoundingClientRect().top + line.offsetHeight / 2;
@@ -307,6 +311,200 @@ function row(node, depth, recent) {
   }
   return container;
 }
+// Structure-view groups are collapsed by default; expanded ones live per panel session.
+const expandedStructure = new Set();
+let structureIds = [];
+const collapsedGroups = new Set(api.getState()?.collapsedGroups || []);
+const saveCollapsedGroups = () =>
+  api.setState({ ...api.getState(), collapsedGroups: [...collapsedGroups] });
+// Drop a project (favorite or from any list) onto an element = move to group.
+function groupDropTarget(element, groupId) {
+  const accepts = () => dragged?.project && !favoritesStructure;
+  element.ondragover = (event) => {
+    if (!accepts()) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "move";
+    element.classList.add("drop-target");
+  };
+  element.ondragleave = (event) => {
+    if (!element.contains(event.relatedTarget))
+      element.classList.remove("drop-target");
+  };
+  element.ondrop = (event) => {
+    event.preventDefault();
+    if (accepts())
+      api.postMessage({ type: "moveFavoriteToGroup", id: dragged.id, groupId });
+    finishDrag();
+  };
+}
+function favoriteGroupRow(group, items, manual = true) {
+  const container = document.createElement("div");
+  container.setAttribute("role", "listitem");
+  container.className = "favorite-group";
+  const open = query
+    ? true
+    : manual
+      ? !collapsedGroups.has(group.id)
+      : expandedStructure.has(group.id);
+  const line = document.createElement("div");
+  line.className = "row favorite-group-head";
+  if (manual) groupDropTarget(line, group.id);
+  const toggle = document.createElement("button");
+  toggle.className = "toggle";
+  toggle.textContent = open ? "▾" : "▸";
+  toggle.setAttribute("aria-expanded", String(open));
+  toggle.setAttribute(
+    "aria-label",
+    `${open ? "Свернуть" : "Раскрыть"} папку ${group.name}`,
+  );
+  toggle.onclick = () => {
+    if (query) return;
+    if (!manual) {
+      if (expandedStructure.has(group.id)) expandedStructure.delete(group.id);
+      else expandedStructure.add(group.id);
+    } else {
+      if (collapsedGroups.has(group.id)) collapsedGroups.delete(group.id);
+      else collapsedGroups.add(group.id);
+      saveCollapsedGroups();
+    }
+    render();
+  };
+  const button = document.createElement("button");
+  button.className = "entry";
+  button.setAttribute("aria-label", `Папка избранного ${group.name}`);
+  button.setAttribute("aria-expanded", String(open));
+  const heading = document.createElement("span");
+  heading.className = "name-line";
+  const icon = document.createElement("span");
+  icon.className = "group-icon";
+  icon.setAttribute("aria-hidden", "true");
+  icon.textContent = "📁";
+  const name = document.createElement("span");
+  name.className = "name";
+  name.textContent = group.name;
+  const count = document.createElement("span");
+  count.className = "count";
+  count.textContent = `(${group.items.length})`;
+  heading.append(icon, name, count);
+  button.append(heading);
+  button.onclick = () => toggle.click();
+  line.append(toggle, button);
+  for (const [type, text, title] of manual
+    ? [
+        ["renameFavoriteGroup", "✎", "Переименовать папку"],
+        [
+          "removeFavoriteGroup",
+          "×",
+          "Удалить папку (проекты останутся в избранном)",
+        ],
+      ]
+    : []) {
+    const control = document.createElement("button");
+    control.className = "row-action";
+    control.textContent = text;
+    control.title = title;
+    control.setAttribute("aria-label", `${title}: ${group.name}`);
+    control.onclick = () => api.postMessage({ type, groupId: group.id });
+    line.append(control);
+  }
+  container.append(line);
+  if (open && items.length) {
+    const children = document.createElement("div");
+    children.className = "children";
+    children.setAttribute("role", "list");
+    children.setAttribute("aria-label", `Внутри ${group.name}`);
+    for (const item of items) children.append(row(item, 1, true));
+    container.append(children);
+  }
+  return container;
+}
+const favoritesHeader = document.getElementById("favoritesHeader");
+groupDropTarget(favoritesHeader, "");
+document.getElementById("addFavoriteGroup").onclick = (event) => {
+  event.stopPropagation();
+  api.postMessage({ type: "addFavoriteGroup" });
+};
+const favoritesExpandButton = document.getElementById("favoritesExpand");
+favoritesExpandButton.onclick = (event) => {
+  event.stopPropagation();
+  if (structureIds.some((id) => expandedStructure.has(id)))
+    expandedStructure.clear();
+  else structureIds.forEach((id) => expandedStructure.add(id));
+  render();
+};
+const favoritesModeButton = document.getElementById("favoritesMode");
+favoritesModeButton.onclick = (event) => {
+  event.stopPropagation();
+  favoritesStructure = !favoritesStructure;
+  // Every switch into structure view starts with all folders collapsed.
+  expandedStructure.clear();
+  api.setState({ ...api.getState(), favoritesStructure });
+  render();
+};
+function favoriteSections() {
+  const filter = (nodes) => (query ? nodes.filter(matchesSearch) : nodes);
+  const manualGroups = state.favoriteGroups || [];
+  favoritesModeButton.classList.toggle("structure-view", favoritesStructure);
+  favoritesModeButton.title = favoritesStructure
+    ? "Показать мои папки (ручная сортировка)"
+    : "Разложить избранное как в структуре папок";
+  favoritesModeButton.setAttribute("aria-label", favoritesModeButton.title);
+  favoritesModeButton.setAttribute("aria-pressed", String(favoritesStructure));
+  document.getElementById("addFavoriteGroup").hidden = favoritesStructure;
+  favoritesExpandButton.hidden = !favoritesStructure;
+  if (!favoritesStructure)
+    return {
+      favorites: filter(state.favorites),
+      favoriteGroups: manualGroups
+        .map((group) => ({ group, items: filter(group.items), manual: true }))
+        .filter(({ items }) => !query || items.length),
+    };
+  // Parent folder names of every project in the catalog tree, in tree order.
+  const trails = new Map();
+  const order = new Map();
+  (function walk(nodes, trail) {
+    for (const node of nodes) {
+      if (node.project) {
+        trails.set(node.folder, trail);
+        const key = trail.join(" / ");
+        if (!order.has(key)) order.set(key, order.size);
+      }
+      walk(node.children || [], [...trail, node.name]);
+    }
+  })(state.tree, []);
+  const byKey = new Map();
+  for (const node of filter([
+    ...manualGroups.flatMap((g) => g.items),
+    ...state.favorites,
+  ])) {
+    const key = (trails.get(node.folder) || []).join(" / ");
+    if (!byKey.has(key)) byKey.set(key, []);
+    byKey.get(key).push(node);
+  }
+  const sections = [...byKey].sort(
+    (a, b) => (order.get(a[0]) ?? 1e9) - (order.get(b[0]) ?? 1e9),
+  );
+  structureIds = sections
+    .filter(([key]) => key)
+    .map(([key]) => `structure:${key}`);
+  const anyOpen = structureIds.some((id) => expandedStructure.has(id));
+  favoritesExpandButton.classList.toggle("all-open", anyOpen);
+  favoritesExpandButton.title = anyOpen
+    ? "Свернуть все папки"
+    : "Развернуть все папки";
+  favoritesExpandButton.setAttribute("aria-label", favoritesExpandButton.title);
+  favoritesExpandButton.setAttribute("aria-pressed", String(anyOpen));
+  return {
+    favorites: byKey.get("") || [],
+    favoriteGroups: sections
+      .filter(([key]) => key)
+      .map(([key, items]) => ({
+        group: { id: `structure:${key}`, name: key, items },
+        items,
+        manual: false,
+      })),
+  };
+}
 function render() {
   if (!state) return;
   const focused = document.activeElement?.closest(".row")?.title;
@@ -335,9 +533,9 @@ function render() {
   modeButton.setAttribute("aria-pressed", String(activityView));
   const opened = query ? state.opened.filter(matchesSearch) : state.opened;
   const recent = query ? state.recent.filter(matchesSearch) : state.recent;
-  const favorites = query
-    ? state.favorites.filter(matchesSearch)
-    : state.favorites;
+  const { favorites, favoriteGroups } = favoriteSections();
+  const favoritesShown =
+    favorites.length + favoriteGroups.reduce((s, g) => s + g.items.length, 0);
   const hasRows =
     state.opened.length > 0 ||
     state.recent.length > 0 ||
@@ -348,13 +546,12 @@ function render() {
     !tree.length &&
     !opened.length &&
     !recent.length &&
-    !favorites.length;
-  document.getElementById("favoritesBlock").hidden =
-    !!query && !favorites.length;
+    !favoritesShown;
+  document.getElementById("favoritesBlock").hidden = !!query && !favoritesShown;
   document.getElementById("favoritesCount").textContent =
     `${state.favoritesCount}`;
   const favoritesEmpty = document.getElementById("favoritesEmpty");
-  favoritesEmpty.hidden = favorites.length > 0;
+  favoritesEmpty.hidden = favoritesShown > 0 || favoriteGroups.length > 0;
   favoritesEmpty.textContent = state.favoritesCount
     ? "Избранные проекты скрыты или недоступны. Верните папку в каталог."
     : "Нажмите ☆ у проекта, чтобы добавить его сюда.";
@@ -419,6 +616,9 @@ function render() {
     target.setAttribute("role", "list");
     target.setAttribute("aria-busy", String(loading));
     target.replaceChildren();
+    if (id === "favorites")
+      for (const { group, items, manual } of favoriteGroups)
+        target.append(favoriteGroupRow(group, items, manual));
     for (const node of nodes) target.append(row(node, 0, id !== "tree"));
   }
   renderArchive();
