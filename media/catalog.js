@@ -496,11 +496,33 @@ document.getElementById("addFavoriteHeader").onclick = (event) => {
 const favoritesExpandButton = document.getElementById("favoritesExpand");
 favoritesExpandButton.onclick = (event) => {
   event.stopPropagation();
-  if (structureIds.some((id) => expandedStructure.has(id)))
-    expandedStructure.clear();
-  else structureIds.forEach((id) => expandedStructure.add(id));
+  if (query) return;
+  if (favoritesStructure) {
+    if (structureIds.some((id) => expandedStructure.has(id)))
+      expandedStructure.clear();
+    else structureIds.forEach((id) => expandedStructure.add(id));
+  } else {
+    const ids = manualFolderIds();
+    if (ids.some((id) => !collapsedGroups.has(id)))
+      ids.forEach((id) => collapsedGroups.add(id));
+    else ids.forEach((id) => collapsedGroups.delete(id));
+    saveCollapsedGroups();
+  }
   render();
 };
+const manualFolderIds = () =>
+  (state?.favoriteGroups || []).filter((g) => !g.header).map((g) => g.id);
+// Visible in both views whenever Favorites has at least one folder.
+function updateExpandButton(ids, isOpen) {
+  const anyOpen = ids.some(isOpen);
+  favoritesExpandButton.hidden = !ids.length;
+  favoritesExpandButton.classList.toggle("all-open", anyOpen);
+  favoritesExpandButton.title = anyOpen
+    ? "Свернуть все папки"
+    : "Развернуть все папки";
+  favoritesExpandButton.setAttribute("aria-label", favoritesExpandButton.title);
+  favoritesExpandButton.setAttribute("aria-pressed", String(anyOpen));
+}
 const favoritesModeButton = document.getElementById("favoritesMode");
 favoritesModeButton.onclick = (event) => {
   event.stopPropagation();
@@ -521,14 +543,15 @@ function favoriteSections() {
   favoritesModeButton.setAttribute("aria-pressed", String(favoritesStructure));
   document.getElementById("addFavoriteGroup").hidden = favoritesStructure;
   document.getElementById("addFavoriteHeader").hidden = favoritesStructure;
-  favoritesExpandButton.hidden = !favoritesStructure;
-  if (!favoritesStructure)
+  if (!favoritesStructure) {
+    updateExpandButton(manualFolderIds(), (id) => !collapsedGroups.has(id));
     return {
       favorites: filter(state.favorites),
       favoriteGroups: manualGroups
         .map((group) => ({ group, items: filter(group.items), manual: true }))
         .filter(({ items }) => !query || items.length),
     };
+  }
   // Parent folder names of every project in the catalog tree, in tree order.
   const trails = new Map();
   const order = new Map();
@@ -557,13 +580,7 @@ function favoriteSections() {
   structureIds = sections
     .filter(([key]) => key)
     .map(([key]) => `structure:${key}`);
-  const anyOpen = structureIds.some((id) => expandedStructure.has(id));
-  favoritesExpandButton.classList.toggle("all-open", anyOpen);
-  favoritesExpandButton.title = anyOpen
-    ? "Свернуть все папки"
-    : "Развернуть все папки";
-  favoritesExpandButton.setAttribute("aria-label", favoritesExpandButton.title);
-  favoritesExpandButton.setAttribute("aria-pressed", String(anyOpen));
+  updateExpandButton(structureIds, (id) => expandedStructure.has(id));
   return {
     favorites: byKey.get("") || [],
     favoriteGroups: sections
