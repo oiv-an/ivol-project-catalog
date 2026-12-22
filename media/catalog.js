@@ -42,6 +42,59 @@ function finishDrag() {
     window.dispatchEvent(new MessageEvent("message", { data }));
   }
 }
+// Drop above/below an element of Favorites = place the dragged item there.
+function placeDropTarget(element, target, accepts, zone) {
+  const clear = () =>
+    element.classList.remove("favorite-before", "favorite-after", "drop-target");
+  const position = (event) => {
+    const box = element.getBoundingClientRect();
+    const ratio = (event.clientY - box.top) / box.height;
+    return zone ? zone(ratio) : ratio > 0.5 ? "after" : "before";
+  };
+  element.ondragover = (event) => {
+    if (!accepts()) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "move";
+    const place = position(event);
+    clear();
+    element.classList.add(
+      place === "into" ? "drop-target" : `favorite-${place}`,
+    );
+  };
+  element.ondragleave = (event) => {
+    if (!element.contains(event.relatedTarget)) clear();
+  };
+  element.ondrop = (event) => {
+    if (!accepts()) return;
+    event.preventDefault();
+    const place = position(event);
+    api.postMessage(
+      place === "into"
+        ? {
+            type: "moveFavoriteToGroup",
+            id: dragged.id,
+            groupId: target.targetGroupId,
+          }
+        : {
+            type: "placeFavorite",
+            id: dragged.id,
+            groupId: dragged.groupId,
+            ...target,
+            after: place === "after",
+          },
+    );
+    finishDrag();
+  };
+}
+function dragGroup(line, group) {
+  line.draggable = true;
+  line.ondragstart = (event) => {
+    dragged = { id: `g:${group.id}`, groupId: group.id, folder: "" };
+    event.dataTransfer.effectAllowed = "move";
+    event.dataTransfer.setData("application/x-ivol-group", group.id);
+  };
+  line.ondragend = finishDrag;
+}
 const isExpanded = (id) =>
   query ? !searchCollapsed.has(id) : expanded.has(id);
 function findAncestors(nodes, current) {
@@ -69,44 +122,17 @@ function row(node, depth, recent) {
       event.dataTransfer.setData("application/x-ivol-project", node.id);
     };
     line.ondragend = finishDrag;
-    if (node.id.startsWith("favorite:")) {
-      const accepts = () =>
-        !favoritesStructure &&
-        dragged?.id.startsWith("favorite:") &&
-        dragged.folder !== node.folder;
-      const after = (event) =>
-        event.clientY >
-        line.getBoundingClientRect().top + line.offsetHeight / 2;
-      line.ondragover = (event) => {
-        if (!accepts()) return;
-        event.preventDefault();
-        event.dataTransfer.dropEffect = "move";
-        document
-          .querySelectorAll(".favorite-before, .favorite-after")
-          .forEach((el) =>
-            el.classList.remove("favorite-before", "favorite-after"),
-          );
-        line.classList.add(after(event) ? "favorite-after" : "favorite-before");
-      };
-      line.ondragleave = (event) => {
-        if (!line.contains(event.relatedTarget))
-          line.classList.remove("favorite-before", "favorite-after");
-      };
-      line.ondrop = (event) => {
-        event.preventDefault();
-        if (accepts())
-          api.postMessage({
-            type: "reorderFavorite",
-            id: dragged.id,
-            targetId: node.id,
-            after: after(event),
-          });
-        finishDrag();
-      };
-    }
+    if (node.id.startsWith("favorite:"))
+      placeDropTarget(line, { targetId: node.id }, () => {
+        if (!dragged || favoritesStructure) return false;
+        // Inside a folder, dragged folders are handled by the outer container.
+        return dragged.groupId
+          ? !line.closest(".favorite-group")
+          : dragged.project && dragged.folder !== node.folder;
+      });
   } else if (!recent) {
     const accepts = () =>
-      dragged &&
+      dragged?.project &&
       !dragged.id.startsWith("favorite:") &&
       dragged.folder !== node.folder &&
       !node.folder.startsWith(dragged.folder + "/") &&
@@ -337,6 +363,33 @@ function groupDropTarget(element, groupId) {
     finishDrag();
   };
 }
+function groupAction(line, group, type, text, title) {
+  const control = document.createElement("button");
+  control.className = "row-action";
+  control.textContent = text;
+  control.title = title;
+  control.setAttribute("aria-label", `${title}: ${group.name}`);
+  control.onclick = () => api.postMessage({ type, groupId: group.id });
+  line.append(control);
+}
+function favoriteHeaderRow(group) {
+  const line = document.createElement("div");
+  line.className = "row favorite-divider";
+  line.setAttribute("role", "listitem");
+  const name = document.createElement("span");
+  name.className = "divider-name";
+  name.textContent = group.name;
+  line.append(name);
+  groupAction(line, group, "renameFavoriteGroup", "✎", "Изменить заголовок");
+  groupAction(line, group, "removeFavoriteGroup", "×", "Удалить заголовок");
+  dragGroup(line, group);
+  placeDropTarget(
+    line,
+    { targetGroupId: group.id },
+    () => dragged && dragged.groupId !== group.id,
+  );
+  return line;
+}
 function favoriteGroupRow(group, items, manual = true) {
   const container = document.createElement("div");
   container.setAttribute("role", "listitem");
@@ -348,7 +401,25 @@ function favoriteGroupRow(group, items, manual = true) {
       : expandedStructure.has(group.id);
   const line = document.createElement("div");
   line.className = "row favorite-group-head";
-  if (manual) groupDropTarget(line, group.id);
+  if (manual) {
+    const target = { targetGroupId: group.id };
+    dragGroup(line, group);
+    // Projects: upper edge = above the folder, middle = into it, lower edge of
+    // a collapsed folder = below it.
+    placeDropTarget(
+      line,
+      target,
+      () => dragged?.project,
+      (ratio) =>
+        ratio < 0.3 ? "before" : ratio > 0.7 && !open ? "after" : "into",
+    );
+    // Folders and headers are placed around the whole folder block.
+    placeDropTarget(
+      container,
+      target,
+      () => dragged?.groupId && dragged.groupId !== group.id,
+    );
+  }
   const toggle = document.createElement("button");
   toggle.className = "toggle";
   toggle.textContent = open ? "▾" : "▸";
@@ -399,13 +470,7 @@ function favoriteGroupRow(group, items, manual = true) {
         ],
       ]
     : []) {
-    const control = document.createElement("button");
-    control.className = "row-action";
-    control.textContent = text;
-    control.title = title;
-    control.setAttribute("aria-label", `${title}: ${group.name}`);
-    control.onclick = () => api.postMessage({ type, groupId: group.id });
-    line.append(control);
+    groupAction(line, group, type, text, title);
   }
   container.append(line);
   if (open && items.length) {
@@ -423,6 +488,10 @@ groupDropTarget(favoritesHeader, "");
 document.getElementById("addFavoriteGroup").onclick = (event) => {
   event.stopPropagation();
   api.postMessage({ type: "addFavoriteGroup" });
+};
+document.getElementById("addFavoriteHeader").onclick = (event) => {
+  event.stopPropagation();
+  api.postMessage({ type: "addFavoriteHeader" });
 };
 const favoritesExpandButton = document.getElementById("favoritesExpand");
 favoritesExpandButton.onclick = (event) => {
@@ -451,6 +520,7 @@ function favoriteSections() {
   favoritesModeButton.setAttribute("aria-label", favoritesModeButton.title);
   favoritesModeButton.setAttribute("aria-pressed", String(favoritesStructure));
   document.getElementById("addFavoriteGroup").hidden = favoritesStructure;
+  document.getElementById("addFavoriteHeader").hidden = favoritesStructure;
   favoritesExpandButton.hidden = !favoritesStructure;
   if (!favoritesStructure)
     return {
@@ -616,6 +686,23 @@ function render() {
     target.setAttribute("role", "list");
     target.setAttribute("aria-busy", String(loading));
     target.replaceChildren();
+    if (id === "favorites" && !favoritesStructure) {
+      const items = new Map([
+        ...favoriteGroups.map(({ group, items }) => [
+          `g:${group.id}`,
+          () =>
+            group.header
+              ? favoriteHeaderRow(group)
+              : favoriteGroupRow(group, items),
+        ]),
+        ...nodes.map((node) => [node.id, () => row(node, 0, true)]),
+      ]);
+      for (const key of state.favoriteOrder) {
+        const build = items.get(key);
+        if (build) target.append(build());
+      }
+      continue;
+    }
     if (id === "favorites")
       for (const { group, items, manual } of favoriteGroups)
         target.append(favoriteGroupRow(group, items, manual));

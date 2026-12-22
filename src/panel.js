@@ -1,6 +1,7 @@
 const vscode = require("vscode");
 const { randomBytes } = require("node:crypto");
 const fs = require("node:fs/promises");
+const { favoriteLayout } = require("./catalog-index");
 
 class CatalogPanel {
   constructor(context, model) {
@@ -48,7 +49,7 @@ class CatalogPanel {
       <button class="new-project" data-command="newProject" type="button" title="Создать папку нового проекта и открыть её в новом окне"><span class="new-project-icon" aria-hidden="true">＋</span>Новый проект</button>
       <div id="catalogStatus" class="catalog-status" role="status" aria-live="polite" aria-atomic="true"></div>
       <section id="openedBlock" class="block recent"><header><h2>Открытые проекты</h2></header><div id="opened"></div></section>
-      <section id="favoritesBlock" class="block favorites"><header id="favoritesHeader"><h2>⭐ Избранное</h2><span id="favoritesCount" class="count"></span><button id="favoritesExpand" type="button" title="Развернуть все папки" aria-label="Развернуть все папки" aria-pressed="false" hidden><svg class="expand-all" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M4 3l4 4 4-4M4 9l4 4 4-4"/></svg><svg class="collapse-all" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M4 7l4-4 4 4M4 13l4-4 4 4"/></svg></button><button id="favoritesMode" type="button" title="Разложить избранное как в структуре папок" aria-label="Разложить избранное как в структуре папок" aria-pressed="false"><svg class="mode-manual" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 4h10M3 8h10M3 12h10"/></svg><svg class="mode-structure" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 2v11h4M3 7h4M9 5h5M9 12h5"/></svg></button><button id="addFavoriteGroup" type="button" title="Создать папку в избранном" aria-label="Создать папку в избранном"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M2 4V3h4l2 2h6v8H2V4ZM8 7v4M6 9h4"/></svg></button></header><div id="favorites"></div><p id="favoritesEmpty" class="empty">Нажмите ☆ у проекта, чтобы добавить его сюда.</p></section>
+      <section id="favoritesBlock" class="block favorites"><header id="favoritesHeader"><h2>⭐ Избранное</h2><span id="favoritesCount" class="count"></span><button id="favoritesExpand" type="button" title="Развернуть все папки" aria-label="Развернуть все папки" aria-pressed="false" hidden><svg class="expand-all" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M4 3l4 4 4-4M4 9l4 4 4-4"/></svg><svg class="collapse-all" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M4 7l4-4 4 4M4 13l4-4 4 4"/></svg></button><button id="favoritesMode" type="button" title="Разложить избранное как в структуре папок" aria-label="Разложить избранное как в структуре папок" aria-pressed="false"><svg class="mode-manual" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 4h10M3 8h10M3 12h10"/></svg><svg class="mode-structure" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 2v11h4M3 7h4M9 5h5M9 12h5"/></svg></button><button id="addFavoriteGroup" type="button" title="Создать папку в избранном" aria-label="Создать папку в избранном"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M2 4V3h4l2 2h6v8H2V4ZM8 7v4M6 9h4"/></svg></button><button id="addFavoriteHeader" type="button" title="Добавить заголовок-разделитель" aria-label="Добавить заголовок-разделитель"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M5 2v7M11 2v7M5 5.5h6M2 13h12"/></svg></button></header><div id="favorites"></div><p id="favoritesEmpty" class="empty">Нажмите ☆ у проекта, чтобы добавить его сюда.</p></section>
       <section id="recentBlock" class="block recent"><header><h2>Последние активные проекты</h2></header><div id="recent"></div></section>
       <section id="treeBlock" class="block tree"><header><h2 id="treeTitle">Дерево проектов</h2><button id="treeMode" type="button" title="Показать все проекты по последней активности" aria-label="Показать все проекты по последней активности" aria-pressed="false"><svg class="mode-clock" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="6"/><path d="M8 4v4l3 2"/></svg><svg class="mode-folder" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M2 4V3h4l2 2h6v8H2V4Z"/></svg></button><button id="treeMenu" type="button" title="Создать каталог первого уровня" aria-label="Создать каталог первого уровня">＋</button></header><div id="tree"></div><div id="archiveSection" class="archive" hidden><button id="archiveToggle" class="archive-head" type="button" aria-expanded="false"><span class="toggle-mark" aria-hidden="true">▸</span><span class="archive-icon" aria-hidden="true">🗄</span><span id="archiveTitle">ARCHIVE</span><span id="archiveCount" class="count"></span></button><div id="archive" role="list" aria-label="Архив проектов" hidden></div></div></section>
       </div>
@@ -76,15 +77,21 @@ class CatalogPanel {
             );
             return;
           }
-          if (message.type === "addFavoriteGroup") {
+          if (
+            ["addFavoriteGroup", "addFavoriteHeader"].includes(message.type)
+          ) {
+            const header = message.type === "addFavoriteHeader";
             const name = (
               await vscode.window.showInputBox({
-                prompt: "Название папки в избранном",
+                prompt: header
+                  ? "Текст заголовка"
+                  : "Название папки в избранном",
                 validateInput: (v) =>
                   v.trim() ? undefined : "Введите название",
               })
             )?.trim();
-            if (name) await this.model.addFavoriteGroup(name.slice(0, 100));
+            if (name)
+              await this.model.addFavoriteGroup(name.slice(0, 100), header);
             return this.render();
           }
           if (
@@ -100,7 +107,9 @@ class CatalogPanel {
             if (message.type === "renameFavoriteGroup") {
               const name = (
                 await vscode.window.showInputBox({
-                  prompt: "Название папки в избранном",
+                  prompt: group.header
+                    ? "Текст заголовка"
+                    : "Название папки в избранном",
                   value: group.name,
                   validateInput: (v) =>
                     v.trim() ? undefined : "Введите название",
@@ -111,6 +120,8 @@ class CatalogPanel {
                   group.id,
                   name.slice(0, 100),
                 );
+            } else if (group.header) {
+              await this.model.removeFavoriteGroup(group.id);
             } else {
               const answer = await vscode.window.showWarningMessage(
                 `Удалить папку «${group.name}»? Проекты останутся в избранном.`,
@@ -132,7 +143,9 @@ class CatalogPanel {
               !this.model.scanning &&
               source?.project &&
               (message.groupId === "" ||
-                this.model.favoriteGroups.some((g) => g.id === message.groupId))
+                this.model.favoriteGroups.some(
+                  (g) => g.id === message.groupId && !g.header,
+                ))
             )
               await this.model.moveFavoriteToGroup(
                 source.folder,
@@ -140,23 +153,24 @@ class CatalogPanel {
               );
             return this.render();
           }
-          if (message.type === "reorderFavorite") {
-            const source = this.allowed.get(message.id);
-            const target = this.allowed.get(message.targetId);
+          if (message.type === "placeFavorite") {
+            const resolve = (id, groupId) => {
+              if (typeof groupId === "string")
+                return this.model.favoriteGroups.some((g) => g.id === groupId)
+                  ? { groupId }
+                  : undefined;
+              const node = this.allowed.get(id);
+              return node?.project ? { folder: node.folder } : undefined;
+            };
+            const source = resolve(message.id, message.groupId);
+            const target = resolve(message.targetId, message.targetGroupId);
             if (
               !this.model.scanning &&
-              source?.project &&
-              target?.project &&
-              source.id.startsWith("favorite:") &&
-              target.id.startsWith("favorite:") &&
+              source &&
+              target &&
               typeof message.after === "boolean"
-            ) {
-              await this.model.reorderFavorite(
-                source.folder,
-                target.folder,
-                message.after,
-              );
-            }
+            )
+              await this.model.placeFavorite(source, target, message.after);
             return this.render();
           }
           if (
@@ -299,10 +313,16 @@ class CatalogPanel {
       favoriteGroups: favoriteGroups.map((g) => ({
         id: g.id,
         name: g.name,
+        header: g.header,
         items: g.folders.flatMap((f) =>
           favoriteByFolder.has(f) ? [convert(favoriteByFolder.get(f))] : [],
         ),
       })),
+      favoriteOrder: favoriteLayout({
+        favorites: this.model.favorites,
+        favoriteGroups,
+        favoriteOrder: this.model.sharedIndex?.favoriteOrder,
+      }),
       favoritesCount: favorites.size,
       opened: (this.model.roots.length
         ? this.model.openProjects || []

@@ -86,6 +86,7 @@ class ProjectTree {
           .map((g) => ({
             id: g.id,
             name: g.name,
+            header: g.header === true,
             folders: g.folders.filter((f) => favorites.has(f)),
           }))
       : [];

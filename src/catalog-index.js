@@ -14,6 +14,7 @@ function installIndex(provider, context, vscode) {
     preferences: provider.preferences,
     favorites: provider.favorites,
     favoriteGroups: provider.favoriteGroups,
+    favoriteOrder: provider.sharedIndex?.favoriteOrder,
     nodes: [],
   });
   const scanSettings = () => {
@@ -374,28 +375,49 @@ function installIndex(provider, context, vscode) {
       data.created = [...new Set([...data.created.map(remap), destination])];
       data.favorites = data.favorites.map(remap);
       for (const g of groupsOf(data)) g.folders = g.folders.map(remap);
+      if (Array.isArray(data.favoriteOrder))
+        data.favoriteOrder = data.favoriteOrder.map((key) =>
+          typeof key === "string" && key.startsWith("favorite:")
+            ? projectKey(remap(key.slice("favorite:".length)))
+            : key,
+        );
       insert(data, moved);
     });
-  provider.reorderFavorite = (source, target, after) =>
+  // source/target: { folder } for a project, { groupId } for a folder or header.
+  provider.placeFavorite = (source, target, after) =>
     provider.changeIndex((data) => {
-      if (
-        source === target ||
-        !data.favorites.includes(source) ||
-        !data.favorites.includes(target)
-      )
-        return;
-      const next = data.favorites.filter((folder) => folder !== source);
-      next.splice(next.indexOf(target) + (after ? 1 : 0), 0, source);
-      data.favorites = next;
-      // Dropping next to a project moves the source into that project's group.
-      ungroup(data, source);
-      const group = groupsOf(data).find((g) => g.folders.includes(target));
-      if (group)
-        group.folders.splice(
-          group.folders.indexOf(target) + (after ? 1 : 0),
-          0,
-          source,
-        );
+      const groups = groupsOf(data);
+      const order = favoriteLayout(data);
+      const keyOf = (item) =>
+        item.groupId ? groupKey(item.groupId) : projectKey(item.folder);
+      const sourceKey = keyOf(source);
+      if (source.groupId && !order.includes(sourceKey)) return;
+      const targetGroup =
+        target.folder && groups.find((g) => g.folders.includes(target.folder));
+      const targetKey =
+        source.groupId && targetGroup
+          ? groupKey(targetGroup.id)
+          : keyOf(target);
+      if (sourceKey === targetKey) return;
+      if (!targetGroup && !order.includes(targetKey)) return;
+      if (source.folder) {
+        if (!data.favorites.includes(source.folder))
+          data.favorites.push(source.folder);
+        ungroup(data, source.folder);
+        // Dropping next to a grouped project moves the source into its group.
+        if (targetGroup) {
+          targetGroup.folders.splice(
+            targetGroup.folders.indexOf(target.folder) + (after ? 1 : 0),
+            0,
+            source.folder,
+          );
+          data.favoriteOrder = order.filter((key) => key !== sourceKey);
+          return;
+        }
+      }
+      const next = order.filter((key) => key !== sourceKey);
+      next.splice(next.indexOf(targetKey) + (after ? 1 : 0), 0, sourceKey);
+      data.favoriteOrder = next;
     });
   provider.setFavorites = (favorites, before) =>
     provider.changeIndex((data) => {
@@ -409,10 +431,20 @@ function installIndex(provider, context, vscode) {
       ];
       data.favorites = next;
       for (const f of removed) ungroup(data, f);
+      data.favoriteOrder = favoriteLayout(data);
     });
-  provider.addFavoriteGroup = (name) =>
+  // New folders and headers go to the top, where they are visible at once.
+  provider.addFavoriteGroup = (name, header = false) =>
     provider.changeIndex((data) => {
-      groupsOf(data).push({ id: randomUUID(), name, folders: [] });
+      const order = favoriteLayout(data);
+      const id = randomUUID();
+      groupsOf(data).push({
+        id,
+        name,
+        folders: [],
+        ...(header ? { header: true } : {}),
+      });
+      data.favoriteOrder = [groupKey(id), ...order];
     });
   provider.renameFavoriteGroup = (id, name) =>
     provider.changeIndex((data) => {
@@ -421,16 +453,26 @@ function installIndex(provider, context, vscode) {
     });
   provider.removeFavoriteGroup = (id) =>
     provider.changeIndex((data) => {
-      data.favoriteGroups = groupsOf(data).filter((g) => g.id !== id);
+      const group = groupsOf(data).find((g) => g.id === id);
+      if (!group) return;
+      // Projects of a removed folder take its place in the list.
+      data.favoriteOrder = favoriteLayout(data).flatMap((key) =>
+        key === groupKey(id) ? group.folders.map(projectKey) : [key],
+      );
+      data.favoriteGroups = data.favoriteGroups.filter((g) => g.id !== id);
     });
-  // Empty id = ungrouped. Non-favorite projects are added to favorites.
+  // Empty id = top of the list, ungrouped. Non-favorite projects are added to favorites.
   provider.moveFavoriteToGroup = (folder, id) =>
     provider.changeIndex((data) => {
       const group = groupsOf(data).find((g) => g.id === id);
-      if (id && !group) return;
+      if (id && (!group || group.header)) return;
       if (!data.favorites.includes(folder)) data.favorites.push(folder);
       ungroup(data, folder);
       if (group) group.folders.push(folder);
+      const order = favoriteLayout(data).filter(
+        (key) => key !== projectKey(folder),
+      );
+      data.favoriteOrder = group ? order : [projectKey(folder), ...order];
     });
 }
 const groupsOf = (data) => {
@@ -444,8 +486,22 @@ const groupsOf = (data) => {
   );
   return data.favoriteGroups;
 };
+const groupKey = (id) => `g:${id}`;
+const projectKey = (folder) => `favorite:${folder}`;
+// Top-level order of folders, headers and ungrouped projects. Items missing
+// from the saved order are appended: folders first, then projects.
+const favoriteLayout = (data) => {
+  const groups = groupsOf(data);
+  const grouped = new Set(groups.flatMap((g) => g.folders));
+  const valid = new Set([
+    ...groups.map((g) => groupKey(g.id)),
+    ...data.favorites.filter((f) => !grouped.has(f)).map(projectKey),
+  ]);
+  const saved = Array.isArray(data.favoriteOrder) ? data.favoriteOrder : [];
+  return [...new Set([...saved.filter((key) => valid.has(key)), ...valid])];
+};
 const ungroup = (data, folder) => {
   for (const g of groupsOf(data))
     g.folders = g.folders.filter((f) => f !== folder);
 };
-module.exports = { installIndex };
+module.exports = { installIndex, favoriteLayout };
