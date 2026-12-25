@@ -5,6 +5,24 @@ const os = require("node:os");
 const path = require("node:path");
 
 const IVOL_AGENT_ID = "ivol.ivol-code-agent-5";
+const IVOL6_IDS = ["ivol.ivol-code-6", "ivol.ivol-code-6-dev"];
+const IVOL6_SOURCE = "IVOL Code 6";
+// Task files can exceed 90 MB, so only the end with the last row is read.
+const IVOL6_TAIL_BYTES = 1048576;
+// An auto-approved action looks like a question until its next row is saved.
+const IVOL6_ASK_GRACE = 5000;
+// A closed task leaves no final row; do not show it as running forever.
+const IVOL6_STALE = 15 * 60000;
+const IVOL6_WAITING_ASKS = new Set([
+  "followup",
+  "command",
+  "tool",
+  "browser_action_launch",
+  "use_mcp_server",
+  "report_bug",
+  "condense",
+  "checkpoint_restore",
+]);
 const CLAUDE_CODE_ID = "Anthropic.claude-code";
 const ANTIGRAVITY_ID = "google.google-antigravity";
 const POLL_INTERVAL = 60000;
@@ -141,11 +159,40 @@ function postJson(port, rpcPath, csrfToken) {
   });
 }
 
-// Сводный адаптер локального состояния агентов (IVOL Code Agent 5, Claude Code, Antigravity).
-// Читаются только статусы выполнения и рабочие папки — без истории чатов, промптов или ключей.
+// Returns the type of the last chat row; its text is neither parsed nor kept.
+// Raw quotes cannot occur inside JSON strings, so the patterns match real keys only.
+async function readLastRow(file, size) {
+  const length = Math.min(size, IVOL6_TAIL_BYTES);
+  const buffer = Buffer.alloc(length);
+  const handle = await fs.open(file, "r");
+  let tail;
+  try {
+    const { bytesRead } = await handle.read(buffer, 0, length, size - length);
+    tail = buffer.toString("utf8", 0, bytesRead);
+  } finally {
+    await handle.close();
+  }
+  const rows = [
+    ...tail.matchAll(
+      /\{\s*"ts"\s*:\s*(\d+)(?:\.\d+)?\s*,\s*"type"\s*:\s*"(ask|say)"\s*,\s*"(?:ask|say)"\s*:\s*"(\w+)"/g,
+    ),
+  ];
+  const last = rows[rows.length - 1];
+  if (!last) return null;
+  return {
+    ts: Number(last[1]),
+    type: last[2],
+    kind: last[3],
+    partial: /"partial"\s*:\s*true/.test(tail.slice(last.index)),
+  };
+}
+
+// Combined adapter of local agent states (IVOL Code Agent 5, IVOL Code 6, Claude Code, Antigravity).
+// Only run states and working folders are used: no chat texts, prompts or keys.
 class AgentStatus {
   constructor(canonicalize = (file) => file) {
     this.canonicalize = canonicalize;
+    this.ivol6Cache = new Map();
     this.updatedAt = 0;
     this.lastPollStarted = 0;
     this.polling = false;
@@ -169,12 +216,13 @@ class AgentStatus {
     const folders = workspaceFolders
       .filter((folder) => typeof folder === "string" && path.isAbsolute(folder))
       .map((folder) => this.canonicalize(folder));
-    const [ivol, claude, antigravity] = await Promise.all([
+    const [ivol, ivol6, claude, antigravity] = await Promise.all([
       Promise.resolve(this.readIvol()),
+      this.readIvol6(folders),
       this.readClaude(folders),
       this.readAntigravity(folders),
     ]);
-    this.value = this.combine([ivol, claude, antigravity]);
+    this.value = this.combine([ivol, ivol6, claude, antigravity]);
     this.updatedAt = Date.now();
   }
 
@@ -232,6 +280,103 @@ class AgentStatus {
       return { status, folder, source: "IVOL Code Agent 5" };
     } catch {
       return { status: "unknown", source: "IVOL Code Agent 5" };
+    }
+  }
+
+  // Version 6 exports no API: its core saves every chat row to `.ivol/tasks` of the
+  // project, and the type of the last row tells what the task is doing.
+  async readIvol6(workspaceFolders) {
+    try {
+      const extension = IVOL6_IDS.map(findExtension).find(Boolean);
+      if (!extension) return null;
+      if (!extension.isActive)
+        return { status: "inactive", source: IVOL6_SOURCE };
+      const states = [];
+      for (const folder of workspaceFolders) {
+        const status = await this.readIvol6Folder(folder);
+        states.push({ status, folder, source: IVOL6_SOURCE });
+      }
+      const best = this.combine(states);
+      return !best || best.status === "none"
+        ? { status: "none", source: IVOL6_SOURCE }
+        : best;
+    } catch {
+      return { status: "unknown", source: IVOL6_SOURCE };
+    }
+  }
+
+  async readIvol6Folder(folder) {
+    const storage = path.join(folder, ".ivol");
+    const taskId = await this.readChanged(
+      path.join(storage, "task-history.json"),
+      async (file) => {
+        const items = JSON.parse(await fs.readFile(file, "utf8"))?.items;
+        let latest = null;
+        for (const item of Array.isArray(items) ? items : []) {
+          if (
+            typeof item?.id === "string" &&
+            /^[\w-]+$/.test(item.id) &&
+            Number.isFinite(item.ts) &&
+            (!latest || item.ts > latest.ts)
+          )
+            latest = item;
+        }
+        return latest?.id || "";
+      },
+    );
+    // Version 5 uses the same folder; its own task is reported by readIvol.
+    if (!taskId?.value || taskId.value === this.ivol5TaskId()) return "none";
+    const row = await this.readChanged(
+      path.join(storage, "tasks", taskId.value, "ui_messages.json"),
+      readLastRow,
+    );
+    if (!row) return "none";
+    if (!row.value) return "unknown";
+    const { ts, type, kind, partial } = row.value;
+    // Rows older than this extension host belong to a task that is no longer open.
+    if (ts < Date.now() - process.uptime() * 1000) return "none";
+    const quiet = Date.now() - Math.max(ts, row.mtime);
+    if (type === "ask" && !partial && kind !== "command_output") {
+      if (kind === "completion_result" || kind === "resume_completed_task")
+        return "completed";
+      if (kind === "resume_task") return "stopped";
+      if (!IVOL6_WAITING_ASKS.has(kind)) return "idle";
+      return quiet >= IVOL6_ASK_GRACE ? "waiting" : "running";
+    }
+    return quiet < IVOL6_STALE ? "running" : "idle";
+  }
+
+  ivol5TaskId() {
+    try {
+      return findExtension(
+        IVOL_AGENT_ID,
+      )?.exports?.sidebarProvider?.getCurrentTask?.()?.taskId;
+    } catch {
+      return undefined;
+    }
+  }
+
+  // Reads a file again only after it changed. A file caught in the middle of a write
+  // keeps its previous value until the next poll.
+  async readChanged(file, read) {
+    let stat;
+    try {
+      stat = await fs.stat(file);
+    } catch (error) {
+      if (error?.code === "ENOENT") return null;
+      throw error;
+    }
+    const signature = `${stat.mtimeMs}:${stat.size}`;
+    const cached = this.ivol6Cache.get(file);
+    if (cached?.signature === signature) return cached;
+    try {
+      const value = await read(file, stat.size);
+      const entry = { signature, value, mtime: stat.mtimeMs };
+      this.ivol6Cache.set(file, entry);
+      return entry;
+    } catch (error) {
+      if (cached) return cached;
+      throw error;
     }
   }
 
