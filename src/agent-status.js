@@ -326,8 +326,48 @@ class AgentStatus {
     );
     // Version 5 uses the same folder; its own task is reported by readIvol.
     if (!taskId?.value || taskId.value === this.ivol5TaskId()) return "none";
+    const task = path.join(storage, "tasks", taskId.value);
+    const own = await this.readIvol6Task(task);
+    if (own === "running") return own;
+    // The task itself is quiet while its agents work.
+    return (await this.readIvol6Agents(task)) || own;
+  }
+
+  // Returns "running" or "waiting" when an open agent of the task does so, else "".
+  async readIvol6Agents(task) {
+    try {
+      const open = await this.readChanged(
+        path.join(task, "open_agents.json"),
+        async (file) => {
+          const agents = JSON.parse(await fs.readFile(file, "utf8"));
+          return Array.isArray(agents) ? agents.map((item) => item?.state) : [];
+        },
+      );
+      if (!open?.value.length) return "";
+      // The list outlives a crash or a reload, so the agents must also have written lately.
+      const folder = path.join(task, "agents");
+      const names = await fs.readdir(folder).catch(() => []);
+      const times = await Promise.all(
+        names.map((name) =>
+          fs.stat(path.join(folder, name, "ui_messages.json")).then(
+            (stat) => stat.mtimeMs,
+            () => 0,
+          ),
+        ),
+      );
+      const active = Math.max(open.mtime, ...times);
+      if (active < Date.now() - process.uptime() * 1000) return "";
+      if (open.value.includes("atWork") && Date.now() - active < IVOL6_STALE)
+        return "running";
+      return open.value.includes("waitsForUser") ? "waiting" : "";
+    } catch {
+      return "";
+    }
+  }
+
+  async readIvol6Task(task) {
     const row = await this.readChanged(
-      path.join(storage, "tasks", taskId.value, "ui_messages.json"),
+      path.join(task, "ui_messages.json"),
       readLastRow,
     );
     if (!row) return "none";
